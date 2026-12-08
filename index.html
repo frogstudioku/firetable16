@@ -1368,7 +1368,7 @@
     try { localStorage.setItem('firetable_pro_state_v5_' + (firebaseAuth?.currentUser?.uid || 'guest'), JSON.stringify(state)); } catch (error) {
       console.warn("Local cache could not be saved:", error);
     }
-    if (!firestore || !firebaseAuth?.currentUser || cloudLoadInProgress) return;
+    if (!firestore || !firebaseAuth?.currentUser || !state.isAuthenticated || cloudLoadInProgress) return;
     clearTimeout(cloudSaveTimer);
     cloudSaveTimer = setTimeout(async () => {
       const user = firebaseAuth.currentUser;
@@ -1399,6 +1399,7 @@
   }
 
   async function loadUserState(user) {
+    if (!user || !firebaseAuth?.currentUser || firebaseAuth.currentUser.uid !== user.uid) return;
     cloudLoadInProgress = true;
     try {
       const snap = await firestore.collection("users").doc(user.uid)
@@ -1420,15 +1421,18 @@
     } catch (error) {
       console.error("Firestore load failed:", error);
       showToast("Tidak dapat memuat data cloud: " + (error.message || "periksa Firestore Rules"));
-      state.isAuthenticated = true;
-      state.user = {
-        name: user.displayName || user.email?.split("@")[0] || "User",
-        email: user.email || "",
-        initials: (user.displayName || user.email || "U").slice(0, 2).toUpperCase()
-      };
+      state.isAuthenticated = false;
+      try { await firebaseAuth?.signOut(); } catch (signOutError) {
+        console.error("Could not clear failed session:", signOutError);
+      }
+      syncLandingAuthUI();
+      switchScreen("screen-landing");
+      showToast("Data Firestore gagal dimuat. Periksa koneksi dan Firestore Rules, lalu masuk kembali.");
+      return;
     } finally {
       cloudLoadInProgress = false;
     }
+    if (!firebaseAuth?.currentUser || firebaseAuth.currentUser.uid !== user.uid) return;
     syncLandingAuthUI();
     enterWorkspace();
   }
@@ -1461,7 +1465,7 @@
         credential = await firebaseAuth.signInWithEmailAndPassword(email, password);
       }
       closeModal();
-      await loadUserState(credential.user);
+      // onAuthStateChanged is the single source of truth for loading user data.
       showToast(mode === "signup" ? "Akun berhasil dibuat." : "Berhasil masuk.");
     } catch (error) {
       console.error("Authentication error:", error);
@@ -2252,6 +2256,7 @@ ${worksheetXml}
   }
 
   function syncLandingAuthUI() {
+    state.isAuthenticated = Boolean(firebaseAuth?.currentUser && state.isAuthenticated);
     const signBtn = document.getElementById('landing-signin-btn');
     const ctaBtn = document.getElementById('landing-cta-btn');
     if (!signBtn || !ctaBtn) return;
@@ -2403,7 +2408,11 @@ ${worksheetXml}
 
   function runSubpageCta() {
     const page = FOOTER_PAGES[currentFooterSlug] || FOOTER_PAGES['firetable-platform'];
-    state.isAuthenticated = true;
+    if (page.action !== 'home' && !firebaseAuth?.currentUser) {
+      openAuthModal('signin');
+      return;
+    }
+    state.isAuthenticated = Boolean(firebaseAuth?.currentUser);
     saveState();
     syncLandingAuthUI();
 
@@ -2425,7 +2434,7 @@ ${worksheetXml}
   // 9. HOME DASHBOARD & UNIVERSAL ANALYTICS
   // =======================================================================
   function enterWorkspace() {
-    if (!state.isAuthenticated) {
+    if (!firebaseAuth?.currentUser || !state.isAuthenticated) {
       openAuthModal('signin');
       return;
     }
@@ -2671,6 +2680,10 @@ ${worksheetXml}
   }
 
   function openAnalyticsScreen(preselectWorkspaceId = 'ALL', preselectBaseId = 'ALL') {
+    if (!firebaseAuth?.currentUser || !state.isAuthenticated) {
+      openAuthModal('signin');
+      return;
+    }
     state.isAuthenticated = true;
     state.homeFilter = 'analytics';
     state.activeWorkspaceFilter = 'ALL';
@@ -2972,6 +2985,10 @@ ${worksheetXml}
   // 10. BASE EDITOR, 21 FIELD TYPES, LONG TEXT POPUP & ROLE ENFORCEMENT
   // =======================================================================
   function openBase(baseId) {
+    if (!firebaseAuth?.currentUser || !state.isAuthenticated) {
+      openAuthModal('signin');
+      return;
+    }
     state.isAuthenticated = true;
     const base = state.bases.find(b => b.id === baseId) || state.bases[0];
     state.activeBaseId = base.id;
@@ -4191,6 +4208,10 @@ ${worksheetXml}
     }
 
     if (action === 'generate-omni-base') {
+      if (!firebaseAuth?.currentUser || !state.isAuthenticated) {
+        openAuthModal('signin');
+        return;
+      }
       const prompt = (document.getElementById('landing-omni-prompt')?.value || '').trim() || 'AI Generated Campaign Base';
       state.isAuthenticated = true;
       saveState();
@@ -5233,9 +5254,17 @@ ${worksheetXml}
         await loadUserState(user);
       } else {
         state.isAuthenticated = false;
+        cloudLoadInProgress = false;
+        if (cloudSaveTimer) { clearTimeout(cloudSaveTimer); cloudSaveTimer = null; }
         syncLandingAuthUI();
         switchScreen('screen-landing');
       }
+    }, (error) => {
+      console.error("Firebase auth state listener failed:", error);
+      state.isAuthenticated = false;
+      syncLandingAuthUI();
+      switchScreen('screen-landing');
+      showToast("Status login tidak dapat diverifikasi. Muat ulang halaman.");
     });
   }
 
